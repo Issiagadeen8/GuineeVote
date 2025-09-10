@@ -1,0 +1,36 @@
+enregistrement d'une election
+ "title": "Election presidentielle",
+    "description":"election presidentielle 2025-2026",
+    "type":"presidentielle",
+    "dateDebut": "2025-10-10",
+    "dateFin":"2025-11-10"
+
+
+inscription d'un candidats
+
+ "fullname":"Mamadi doumbouya",
+    "party": "CNRD",
+    "bio":"le comite national du ressemblement et por le developpement",
+    "electionId":"68a0ea5a27e6e74e7f391b66"
+
+inscription d'un users
+
+ "nomComplet": "Issiaga Soumah",
+  "email": "issiaga984@gmail.com",
+  "NumeroTelephone": "+224661718927",
+  "Fonction": "enseignant",
+  "password":"12345678",
+  "role": "electeur",
+  "nationalId": "123456789123457",
+  "origine": "guineen",
+  "nationnalite": "guineenne"
+
+enregistrement un vote
+ "userId": "68a0ede127e6e74e7f391b6b",
+  "candidateId":"68a0ec7427e6e74e7f391b69",
+  "electionId": "68a0ea5a27e6e74e7f391b66"
+
+  http://localhost:5000/uploads/nomImage.png acceder a une image
+  http://localhost:5000/api/upload creer une image
+  POST http://localhost:5000/api/candidate-photo
+

@@ -1,0 +1,206 @@
+import mongoose from "mongoose";
+import Vote from "../models/Vote.js";
+import Election from "../models/Election.js";
+import Utilisateurs from "../models/Utilisateurs.js";
+import Candidate from "../models/Candidate.js";
+import { sendEmail } from "../utils/sendEmail.js";
+import { sendSMS } from "../utils/sendSMS.js";
+
+/**
+ * ⚡ Enregistrer un vote
+ */
+export const createVote = async (req, res) => {
+  try {
+    const { candidateId, electionId, prefectureId } = req.body;
+    const userId = req.user?._id;
+
+    if (!userId) {
+      return res.status(401).json({ message: "Utilisateur non authentifié" });
+    }
+
+    // Vérifier que tous les champs sont fournis
+    if (!candidateId || !electionId || !prefectureId) {
+      return res.status(400).json({ message: "Tous les champs sont obligatoires" });
+    }
+
+    // Vérifier l'élection
+    const election = await Election.findById(electionId);
+    if (!election) {
+      return res.status(404).json({ message: "Élection introuvable" });
+    }
+    if (election.status !== "en_cours") {
+      return res.status(400).json({ message: "L'élection n'est pas en cours" });
+    }
+
+    // Vérifier si l'utilisateur a déjà voté
+    const existingVote = await Vote.findOne({ userId, electionId });
+    if (existingVote) {
+      return res.status(400).json({ message: "Vous avez déjà voté dans cette élection." });
+    }
+
+    // Enregistrer le vote
+    const vote = await Vote.create({
+      userId,
+      candidateId,
+      electionId,
+      prefectureId
+    });
+
+    // Récupérer infos utilisateur
+    const user = await Utilisateurs.findById(userId);
+
+    // Message de confirmation
+    const confirmationMessage = `Bonjour ${user.nomComplet}, votre vote pour l'élection ${election.title} a bien été enregistré ✅.`;
+
+    // Envoi email
+    if (user.email) {
+      try {
+        await sendEmail(user.email, "Confirmation de votre vote", confirmationMessage);
+      } catch (err) {
+        console.warn("Erreur lors de l'envoi d'email:", err.message);
+      }
+    }
+
+    // Envoi SMS
+    if (user.numeroTelephone) {
+      try {
+        await sendSMS(user.numeroTelephone, confirmationMessage);
+      } catch (err) {
+        console.warn("Erreur lors de l'envoi SMS:", err.message);
+      }
+    }
+
+    // Récupérer les détails du candidat pour la réponse
+    const candidateDetails = await Candidate.findById(candidateId).select("nomComplet parti photo");
+    
+    res.status(201).json({ 
+      message: "Vote enregistré avec succès", 
+      vote: {
+        ...vote.toObject(),
+        candidate: {
+          ...candidateDetails.toObject(),
+          photo: candidateDetails.photo ? `http://localhost:5000/uploads/${candidateDetails.photo}` : null
+        }
+      }
+    });
+
+  } catch (error) {
+    console.error("Erreur lors de l'enregistrement du vote:", error);
+
+    // Gestion duplication (double vote)
+    if (error.code === 11000) {
+      return res.status(400).json({ message: "Vous avez déjà voté pour cette élection." });
+    }
+
+    // Gestion erreurs de validation Mongoose
+    if (error.name === "ValidationError") {
+      return res.status(400).json({ message: error.message });
+    }
+
+    res.status(500).json({ message: "Erreur serveur" });
+  }
+};
+
+/**
+ * ⚡ Récupérer les votes d’un utilisateur
+ */
+export const getUserVotes = async (req, res) => {
+  try {
+    const userId = req.user?._id;
+
+    if (!userId) {
+      return res.status(401).json({ message: "Utilisateur non authentifié" });
+    }
+
+    const votes = await Vote.find({ userId })
+      .populate({
+        path: "candidateId",
+        select: "nomComplet parti photo"
+      })
+      .populate({
+        path: "electionId",
+        select: "title description status dateDebut dateFin"
+      })
+      .populate({
+        path: "prefectureId",
+        select: "nom"
+      })
+      .sort({ dateVote: -1 });
+
+    // Formater les données avec les URLs complètes des photos
+    const formattedVotes = votes.map(vote => ({
+      _id: vote._id,
+      dateVote: vote.dateVote,
+      candidate: {
+        _id: vote.candidateId._id,
+        nomComplet: vote.candidateId.nomComplet,
+        parti: vote.candidateId.parti,
+        photo: vote.candidateId.photo ? `http://localhost:5000/uploads/${vote.candidateId.photo}` : null
+      },
+      election: vote.electionId,
+      prefecture: vote.prefectureId
+    }));
+
+    res.status(200).json({ votes: formattedVotes });
+  } catch (err) {
+    console.error("Erreur lors de la récupération des votes:", err);
+    res.status(500).json({ message: "Erreur serveur" });
+  }
+};
+
+/**
+ * ⚡ Obtenir les résultats d’une élection
+ */
+export const getResults = async (req, res) => {
+  try {
+    const { electionId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(electionId)) {
+      return res.status(400).json({ message: "ID d'élection invalide" });
+    }
+
+    const results = await Vote.aggregate([
+      { $match: { electionId: new mongoose.Types.ObjectId(electionId) } },
+      {
+        $group: {
+          _id: "$candidateId",
+          votes: { $sum: 1 },
+        },
+      },
+      {
+        $lookup: {
+          from: "candidates",
+          localField: "_id",
+          foreignField: "_id",
+          as: "candidate",
+        },
+      },
+      { $unwind: "$candidate" },
+      {
+        $project: {
+          candidateId: "$_id",
+          candidateName: "$candidate.nomComplet",
+          candidatePhoto: "$candidate.photo",
+          party: "$candidate.parti",
+          votes: 1,
+          _id: 0
+        }
+      },
+      { $sort: { votes: -1 } }
+    ]);
+
+    const electionInfo = await Election.findById(electionId);
+
+    res.status(200).json({ 
+      electionId, 
+      electionInfo, 
+      results: results.map(result => ({
+        ...result,
+        candidatePhoto: result.candidatePhoto ? `/uploads/${result.candidatePhoto}` : null
+      }))
+    });
+  } catch (err) {
+    console.error("Erreur lors de la récupération des résultats:", err);
+    res.status(500).json({ message: "Erreur serveur" });
+  }
+};
