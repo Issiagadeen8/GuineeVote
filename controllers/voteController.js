@@ -5,6 +5,7 @@ import Utilisateurs from "../models/Utilisateurs.js";
 import Candidate from "../models/Candidate.js";
 import { sendEmail } from "../utils/sendEmail.js";
 import { sendSMS } from "../utils/sendSMS.js";
+import NotificationService from "../services/notificationService.js";
 
 /**
  * ⚡ Enregistrer un vote
@@ -46,41 +47,49 @@ export const createVote = async (req, res) => {
       prefectureId
     });
 
-    // Récupérer infos utilisateur
+    // Récupérer infos utilisateur et candidat
     const user = await Utilisateurs.findById(userId);
+    const candidate = await Candidate.findById(candidateId).select("nomComplet parti");
 
-    // Message de confirmation
-    const confirmationMessage = `Bonjour ${user.nomComplet}, votre vote pour l'élection ${election.title} a bien été enregistré ✅.`;
+    // Envoyer les notifications de confirmation
+    const notificationResults = await NotificationService.sendVoteConfirmation(user, election, candidate);
 
-    // Envoi email
-    if (user.email) {
-      try {
-        await sendEmail(user.email, "Confirmation de votre vote", confirmationMessage);
-      } catch (err) {
-        console.warn("Erreur lors de l'envoi d'email:", err.message);
-      }
-    }
-
-    // Envoi SMS
-    if (user.numeroTelephone) {
-      try {
-        await sendSMS(user.numeroTelephone, confirmationMessage);
-      } catch (err) {
-        console.warn("Erreur lors de l'envoi SMS:", err.message);
-      }
-    }
-
-    // Récupérer les détails du candidat pour la réponse
+    // Préparer la réponse avec les détails du candidat
     const candidateDetails = await Candidate.findById(candidateId).select("nomComplet parti photo");
     
+    // Message de réponse avec statut des notifications
+    let responseMessage = "Vote enregistré avec succès";
+    const notifications = [];
+    
+    if (user.email) {
+      notifications.push(notificationResults.emailSent ? "Email envoyé" : "Échec envoi email");
+    }
+    if (user.numeroTelephone) {
+      notifications.push(notificationResults.smsSent ? "SMS envoyé" : "Échec envoi SMS");
+    }
+    
+    if (notifications.length > 0) {
+      responseMessage += ` (${notifications.join(", ")})`;
+    }
+    
+    // Afficher les erreurs s'il y en a
+    if (notificationResults.errors.length > 0) {
+      console.warn("Erreurs de notification:", notificationResults.errors);
+    }
+    
     res.status(201).json({ 
-      message: "Vote enregistré avec succès", 
+      message: responseMessage,
       vote: {
         ...vote.toObject(),
         candidate: {
           ...candidateDetails.toObject(),
           photo: candidateDetails.photo ? `http://localhost:5000/uploads/${candidateDetails.photo}` : null
         }
+      },
+      notifications: {
+        emailSent: user.email ? notificationResults.emailSent : null,
+        smsSent: user.numeroTelephone ? notificationResults.smsSent : null,
+        errors: notificationResults.errors
       }
     });
 
@@ -179,9 +188,9 @@ export const getResults = async (req, res) => {
       {
         $project: {
           candidateId: "$_id",
-          candidateName: "$candidate.nomComplet",
+          candidateName: "$candidate.fullname",
           candidatePhoto: "$candidate.photo",
-          party: "$candidate.parti",
+          party: "$candidate.party",
           votes: 1,
           _id: 0
         }
@@ -196,7 +205,7 @@ export const getResults = async (req, res) => {
       electionInfo, 
       results: results.map(result => ({
         ...result,
-        candidatePhoto: result.candidatePhoto ? `/uploads/${result.candidatePhoto}` : null
+        candidatePhoto: result.candidatePhoto ? (result.candidatePhoto.startsWith('/uploads/') ? result.candidatePhoto : `/uploads/${result.candidatePhoto}`) : null
       }))
     });
   } catch (err) {
