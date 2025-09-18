@@ -3,6 +3,7 @@ import Vote from "../models/Vote.js";
 import Election from "../models/Election.js";
 import Utilisateurs from "../models/Utilisateurs.js";
 import Candidate from "../models/Candidate.js";
+import Prefecture from "../models/Prefecture.js";
 import { sendEmail } from "../utils/sendEmail.js";
 import { sendSMS } from "../utils/sendSMS.js";
 import NotificationService from "../services/notificationService.js";
@@ -37,6 +38,28 @@ export const createVote = async (req, res) => {
     const existingVote = await Vote.findOne({ userId, electionId });
     if (existingVote) {
       return res.status(400).json({ message: "Vous avez déjà voté dans cette élection." });
+    }
+
+    // Vérification anti-fraude : nombre de votes vs électeurs inscrits
+    const prefecture = await Prefecture.findById(prefectureId);
+    if (!prefecture) {
+      return res.status(404).json({ message: "Préfecture introuvable" });
+    }
+
+    const votesActuels = await Vote.countDocuments({ 
+      electionId: new mongoose.Types.ObjectId(electionId), 
+      prefectureId: new mongoose.Types.ObjectId(prefectureId) 
+    });
+
+    if (votesActuels >= prefecture.nombreElecteurs) {
+      return res.status(400).json({ 
+        message: "FRAUDE DÉTECTÉE: Le nombre de votes dépasse le nombre d'électeurs inscrits dans cette préfecture",
+        details: {
+          prefecture: prefecture.name,
+          electeursInscrits: prefecture.nombreElecteurs,
+          votesActuels: votesActuels
+        }
+      });
     }
 
     // Enregistrer le vote
@@ -90,6 +113,13 @@ export const createVote = async (req, res) => {
         emailSent: user.email ? notificationResults.emailSent : null,
         smsSent: user.numeroTelephone ? notificationResults.smsSent : null,
         errors: notificationResults.errors
+      },
+      fraudCheck: {
+        prefecture: prefecture.name,
+        electeursInscrits: prefecture.nombreElecteurs,
+        votesAvantEnregistrement: votesActuels,
+        votesApresEnregistrement: votesActuels + 1,
+        electionId: electionId
       }
     });
 
@@ -160,6 +190,60 @@ export const getUserVotes = async (req, res) => {
 /**
  * ⚡ Obtenir les résultats d’une élection
  */
+/**
+ * ⚡ Vérifier le statut de fraude par préfecture
+ */
+export const checkFraudStatus = async (req, res) => {
+  try {
+    const { electionId } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(electionId)) {
+      return res.status(400).json({ message: "ID d'élection invalide" });
+    }
+
+    const prefectures = await Prefecture.find();
+    const fraudStatus = [];
+
+    for (const prefecture of prefectures) {
+      const votesCount = await Vote.countDocuments({
+        electionId: new mongoose.Types.ObjectId(electionId),
+        prefectureId: prefecture._id
+      });
+
+      const isFraud = votesCount > prefecture.nombreElecteurs;
+      const tauxParticipation = prefecture.nombreElecteurs > 0 
+        ? ((votesCount / prefecture.nombreElecteurs) * 100).toFixed(2)
+        : 0;
+
+      fraudStatus.push({
+        prefecture: {
+          _id: prefecture._id,
+          name: prefecture.name,
+          region: prefecture.region
+        },
+        electeursInscrits: prefecture.nombreElecteurs,
+        votesEnregistres: votesCount,
+        tauxParticipation: `${tauxParticipation}%`,
+        fraudeDetectee: isFraud,
+        excedent: isFraud ? votesCount - prefecture.nombreElecteurs : 0
+      });
+    }
+
+    const totalFraudes = fraudStatus.filter(status => status.fraudeDetectee).length;
+
+    res.status(200).json({
+      electionId,
+      totalPrefectures: prefectures.length,
+      prefecturesAvecFraude: totalFraudes,
+      fraudStatus: fraudStatus.sort((a, b) => b.votesEnregistres - a.votesEnregistres)
+    });
+
+  } catch (error) {
+    console.error("Erreur lors de la vérification de fraude:", error);
+    res.status(500).json({ message: "Erreur serveur" });
+  }
+};
+
 export const getResults = async (req, res) => {
   try {
     const { electionId } = req.params;

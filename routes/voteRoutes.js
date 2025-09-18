@@ -2,7 +2,7 @@ import express from "express";
 import { body } from "express-validator";
 import { authenticate, authorizeRoles } from "../middleware/auth.js";
 import { validateRequest } from "../middleware/validateRequest.js";
-import { createVote, getUserVotes, getResults } from "../controllers/voteController.js";
+import { createVote, getUserVotes, getResults, checkFraudStatus } from "../controllers/voteController.js";
 
 const router = express.Router();
 
@@ -26,6 +26,11 @@ router.post(
 // Obtenir les résultats d'une élection
 // ------------------------
 router.get("/:electionId/results", authenticate, getResults);
+
+// ------------------------
+// Vérifier le statut de fraude par préfecture
+// ------------------------
+router.get("/:electionId/fraud-check", authenticate, authorizeRoles("admin"), checkFraudStatus);
 
 // ------------------------
 // Optionnel : récupérer les votes de l'utilisateur connecté
